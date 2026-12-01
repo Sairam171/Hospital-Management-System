@@ -1,0 +1,385 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================================
+// ENUMS (4 Domain Enums)
+// ============================================================================
+
+enum UserRole {
+  ADMIN
+  DOCTOR
+  RECEPTIONIST
+  PATIENT
+}
+
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  CHECKED_IN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  UPI
+  INSURANCE
+  NET_BANKING
+}
+
+// ============================================================================
+// MODELS (14 Normalized Relational Models)
+// ============================================================================
+
+// 1. User
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  name         String
+  phone        String?
+  role         UserRole  @default(PATIENT)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  doctor        Doctor?
+  patient       Patient?
+  notifications Notification[]
+  auditLogs     AuditLog[]
+
+  @@index([role, isActive])
+  @@index([createdAt])
+  @@map("users")
+}
+
+// 2. Department
+model Department {
+  id             String   @id @default(cuid())
+  name           String   @unique
+  code           String   @unique
+  description    String?
+  floor          String?
+  phoneExtension String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  doctors Doctor[]
+
+  @@index([isActive])
+  @@map("departments")
+}
+
+// 3. Doctor
+model Doctor {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  departmentId    String
+  employeeCode    String   @unique
+  specialization  String
+  qualification   String
+  experienceYears Int      @default(0)
+  consultationFee Decimal  @db.Decimal(10, 2)
+  bio             String?
+  licenseNumber   String?  @unique
+  isAvailable     Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department     Department       @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  schedules      DoctorSchedule[]
+  leaves         DoctorLeave[]
+  appointments   Appointment[]
+  prescriptions  Prescription[]
+  medicalReports MedicalReport[]
+  bills          Bill[]
+
+  @@index([departmentId, isAvailable])
+  @@index([specialization])
+  @@map("doctors")
+}
+
+// 4. Patient
+model Patient {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  mrn                   String    @unique
+  dateOfBirth           DateTime?
+  gender                String?
+  bloodGroup            String?
+  address               String?
+  city                  String?
+  state                 String?
+  pincode               String?
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  allergies             String?
+  chronicConditions     String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appointments   Appointment[]
+  prescriptions  Prescription[]
+  medicalReports MedicalReport[]
+  bills          Bill[]
+
+  @@index([createdAt])
+  @@map("patients")
+}
+
+// 5. DoctorSchedule
+model DoctorSchedule {
+  id                  String   @id @default(cuid())
+  doctorId            String
+  dayOfWeek           Int
+  startTime           String
+  endTime             String
+  breakStartTime      String?
+  breakEndTime        String?
+  slotDurationMinutes Int      @default(30)
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+
+  @@unique([doctorId, dayOfWeek])
+  @@index([doctorId, isActive])
+  @@index([dayOfWeek])
+  @@map("doctor_schedules")
+}
+
+// 6. DoctorLeave
+model DoctorLeave {
+  id        String   @id @default(cuid())
+  doctorId  String
+  startDate DateTime
+  endDate   DateTime
+  reason    String
+  status    String   @default("APPROVED")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+
+  @@index([doctorId, startDate, endDate])
+  @@index([startDate, endDate])
+  @@map("doctor_leaves")
+}
+
+// 7. Appointment
+// Note: PostgreSQL partial unique index `unique_active_appointment_slot` is enforced
+// in SQL migration on ("doctorId", "appointmentDate", "timeSlot") WHERE "status" <> 'CANCELLED'
+model Appointment {
+  id                 String            @id @default(cuid())
+  appointmentNumber  String            @unique
+  patientId          String
+  doctorId           String
+  appointmentDate    DateTime
+  timeSlot           String
+  endTime            String
+  status             AppointmentStatus @default(SCHEDULED)
+  type               String            @default("IN_PERSON")
+  reason             String?
+  notes              String?
+  cancellationReason String?
+  checkedInAt        DateTime?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  createdByUserId    String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  patient        Patient         @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor         Doctor          @relation(fields: [doctorId], references: [id], onDelete: Restrict)
+  prescription   Prescription?
+  medicalReports MedicalReport[]
+  bill           Bill?
+
+  @@index([doctorId, appointmentDate, status])
+  @@index([patientId, appointmentDate, timeSlot])
+  @@index([appointmentDate])
+  @@index([status])
+  @@index([patientId])
+  @@map("appointments")
+}
+
+// 8. Prescription
+model Prescription {
+  id                 String    @id @default(cuid())
+  prescriptionNumber String    @unique
+  appointmentId      String    @unique
+  patientId          String
+  doctorId           String
+  diagnosis          String
+  symptoms           String?
+  clinicalNotes      String?
+  medications        Json
+  followUpDate       DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  patient     Patient     @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor      Doctor      @relation(fields: [doctorId], references: [id], onDelete: Restrict)
+
+  @@index([patientId])
+  @@index([doctorId])
+  @@index([createdAt])
+  @@map("prescriptions")
+}
+
+// 9. MedicalReport
+model MedicalReport {
+  id            String   @id @default(cuid())
+  reportNumber  String   @unique
+  patientId     String
+  doctorId      String
+  appointmentId String?
+  title         String
+  category      String
+  summary       String?
+  findings      String?
+  fileUrl       String?
+  reportDate    DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor      Doctor       @relation(fields: [doctorId], references: [id], onDelete: Restrict)
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+
+  @@index([patientId, reportDate])
+  @@index([doctorId])
+  @@index([appointmentId])
+  @@map("medical_reports")
+}
+
+// 10. Bill
+model Bill {
+  id                String        @id @default(cuid())
+  invoiceNumber     String        @unique
+  patientId         String
+  doctorId          String?
+  appointmentId     String?       @unique
+  consultationFee   Decimal       @db.Decimal(10, 2)
+  medicationCharges Decimal       @default(0) @db.Decimal(10, 2)
+  labCharges        Decimal       @default(0) @db.Decimal(10, 2)
+  otherCharges      Decimal       @default(0) @db.Decimal(10, 2)
+  items             Json
+  subtotal          Decimal       @db.Decimal(10, 2)
+  discountPercent   Decimal       @default(0) @db.Decimal(5, 2)
+  discountAmount    Decimal       @default(0) @db.Decimal(10, 2)
+  gstPercent        Decimal       @default(5) @db.Decimal(5, 2)
+  gstAmount         Decimal       @default(0) @db.Decimal(10, 2)
+  totalAmount       Decimal       @db.Decimal(10, 2)
+  paidAmount        Decimal       @default(0) @db.Decimal(10, 2)
+  balanceAmount     Decimal       @db.Decimal(10, 2)
+  paymentStatus     PaymentStatus @default(UNPAID)
+  notes             String?
+  issuedAt          DateTime      @default(now())
+  dueDate           DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor      Doctor?      @relation(fields: [doctorId], references: [id], onDelete: SetNull)
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  payments    Payment[]
+
+  @@index([patientId, paymentStatus])
+  @@index([paymentStatus])
+  @@index([issuedAt])
+  @@map("bills")
+}
+
+// 11. Payment
+model Payment {
+  id                   String        @id @default(cuid())
+  receiptNumber        String        @unique
+  billId               String
+  amount               Decimal       @db.Decimal(10, 2)
+  paymentMethod        PaymentMethod
+  transactionReference String?
+  notes                String?
+  recordedByUserId     String?
+  paidAt               DateTime      @default(now())
+  createdAt            DateTime      @default(now())
+
+  bill Bill @relation(fields: [billId], references: [id], onDelete: Restrict)
+
+  @@index([billId])
+  @@index([paidAt])
+  @@map("payments")
+}
+
+// 12. Notification
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  title     String
+  message   String
+  type      String    @default("SYSTEM")
+  isRead    Boolean   @default(false)
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+// 13. AuditLog
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  entityType String?
+  entityId   String?
+  details    String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+// 14. SystemSetting
+model SystemSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String
+  description String?
+  category    String   @default("GENERAL")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("system_settings")
+}
